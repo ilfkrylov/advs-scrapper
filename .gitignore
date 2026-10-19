@@ -1,0 +1,6 @@
+.worktrees/
+.idea
+.playwright-mcp
+logs
+data
+config.yaml

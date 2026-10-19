@@ -18,9 +18,11 @@ This MVP targets one site, Avito, and one monitoring flow:
 - Skip notifications on first run for a new target.
 - Notify only when new listings appear at the top of the results.
 - Support configurable `headless` / `headful` mode.
-- Support per-target polling interval.
-- Apply one global jitter before each check, including the first one.
+- Support a global iteration interval for the whole run.
+- Support a global random delay between targets inside one iteration.
+- Support Telegram chat and optional topic delivery.
 - Apply config changes only after process restart.
+- Write runtime logs to a file.
 
 Out of scope for MVP:
 
@@ -30,22 +32,29 @@ Out of scope for MVP:
 - Telegram SDKs or long-running bot service.
 - Detection of listing edits or reordering beyond the top-prefix model.
 
+## Terminology
+
+- `project root` — the directory that contains `config.yaml`, `app/`, `data/`, `logs/`, and the rest of the project files.
+- `launch directory` — the directory from which the IDE or Python process starts the application.
+
+All default paths and all relative paths must resolve from the `project root`, not from the `launch directory`.
+
 ## Architecture
 
-The application runs as a single Python process with `asyncio`.
+The application runs as a single Python process in a sequential, synchronous model.
 
 - One shared Playwright `browser` process for the whole application.
-- One shared browser `context` for the whole application.
-- One async worker task per configured target URL.
-- One persistent Playwright `page` per target, created once at startup and reused on every cycle.
-- One global `asyncio.Lock` to serialize actual site checks so tasks cannot drive the browser concurrently.
+- No concurrent target workers.
+- One full iteration checks every target in order.
+- For each target, create a fresh Playwright `context` and `page`, run the check, then close them immediately.
+- After all targets are checked, wait for the next iteration interval.
 
 This gives a stable MVP model:
 
-- timers remain independent per target;
-- browser activity is serialized for safety;
-- pages do not accumulate over time;
-- a broken page can be recreated only for the affected target.
+- simpler debugging than async scheduling;
+- no empty tabs or windows kept open between checks;
+- less shared browser state between different targets;
+- linear, readable log output.
 
 ## Configuration
 
@@ -58,27 +67,47 @@ browser:
   headless: true
 
 scheduler:
-  global_jitter_sec: 20
+  interval_sec: 21600
+  global_jitter_sec: 1200
 
 scanner:
   max_items_to_scan: 30
 
+logging:
+  file: logs/avito-monitor.log
+
 telegram:
   bot_token_env: TELEGRAM_BOT_TOKEN
   chat_id_env: TELEGRAM_CHAT_ID
+  topic_id_env: TELEGRAM_TOPIC_ID
 
 targets:
   - name: avito_shvertbot
     url: "https://www.avito.ru/all/transport?context=..."
-    interval_sec: 180
 ```
 
 Rules:
 
-- `targets[].interval_sec` is defined per target.
-- `scheduler.global_jitter_sec` is shared by all targets.
-- Before every check, including the first, each worker waits `random(0..global_jitter_sec)`.
+- `scheduler.interval_sec` is the delay between full iterations over all targets.
+- `scheduler.global_jitter_sec` is the random delay between neighboring target checks inside one iteration.
+- `logging.file` configures the log file location.
+- `targets[]` contain only `name` and `url`.
 - New or changed targets are applied only after restarting the application.
+
+## Path Resolution
+
+The application must not depend on the current working directory.
+
+Rules:
+
+1. Determine `project root` from the location of `app/main.py`.
+2. If `--config` is not provided, use `<project root>/config.yaml`.
+3. If `--state` is not provided, use `<project root>/data/state.json`.
+4. If `logging.file` is relative, resolve it from `project root`.
+5. If a CLI path argument is absolute, use it as is.
+6. If a CLI path argument is relative, resolve it from `project root`.
+
+This ensures IDE launches do not break path resolution just because the `launch directory` differs from the `project root`.
 
 ## State Persistence
 
@@ -97,12 +126,15 @@ Each item in `seen_items` contains:
 - `price`
 - `location`
 - `url`
+- `url_id`
 
 The stored list represents the latest scanned top slice of results, limited by `scanner.max_items_to_scan`.
 
 ## Listing Identity And Comparison
 
-For MVP, the unique comparison key is the listing title text from the card link.
+For MVP, each listing has a derived `url_id`, computed as the `url` substring from the start up to the first `?` character.
+
+For MVP, the unique comparison key is `url_id`, not the full `url`.
 
 The page script extracts from each listing card:
 
@@ -110,6 +142,7 @@ The page script extracts from each listing card:
 - `price`
 - `location`
 - absolute listing URL derived from the relative `href`
+- `url_id` derived from the absolute listing URL by truncating everything from the first `?` onward
 
 Comparison algorithm:
 
@@ -120,8 +153,8 @@ Comparison algorithm:
    - store the current slice as baseline;
    - mark the target initialized;
    - do not send notifications.
-5. Otherwise, walk the current slice from top to bottom and collect a contiguous prefix of items whose `title` is not present in stored items.
-6. Stop at the first known `title`.
+5. Otherwise, walk the current slice from top to bottom and collect a contiguous prefix of items whose `url_id` is not present in stored items.
+6. Stop at the first known `url_id`.
 7. If the prefix is non-empty, treat it as the set of newly appeared top listings.
 8. Removed old listings do not produce notifications.
 9. After a successful notification send, replace stored items with the current scanned slice.
@@ -132,33 +165,35 @@ This model assumes Avito search results are sorted with newest items first.
 
 The Avito Playwright scenario for MVP does the following:
 
-1. Reuse the target's persistent `page`.
+1. Create a fresh page for the current target.
 2. Navigate to the target URL.
 3. Wait for the results area to render.
-4. Check the sort control.
-5. If the sort is not `По дате`, switch it to `По дате` and wait for the page to refresh.
-6. Read listing cards from the page.
-7. Return normalized listing objects to the scanner.
+4. Check for anti-bot or restricted-access pages.
+5. Find the sort control through `span[data-marker="sort/title"]`.
+6. If the sort is not `По дате`, switch it to `По дате` and wait for the page to refresh.
+7. Read listing cards from the page.
+8. Return normalized listing objects to the scanner.
 
-If a target page becomes invalid due to Playwright failure:
+Additional behavior:
 
-- log the failure;
-- close only that page if possible;
-- create a fresh page for that target;
-- retry on the next scheduled cycle.
+- Add short random pauses of 1-4 seconds before active browser actions.
+- Do not treat the literal text `captcha` as a block detector, because it may appear on normal result pages.
+- Detect anti-bot pages only through more specific markers such as restricted access or suspicious activity messages.
 
 ## Scheduling Model
 
-Each target runs in its own async loop:
+The scheduling model is fully sequential:
 
-1. Wait random jitter before the first check.
-2. Acquire the global browser-check lock.
-3. Perform one check.
-4. Release the lock.
-5. Wait `interval_sec + random(0..global_jitter_sec)`.
-6. Repeat until shutdown.
+1. Start an iteration.
+2. For each target in order:
+   - create `context/page`;
+   - run one check;
+   - close `page/context`;
+   - wait `random(1..global_jitter_sec)` before the next target, except after the last one.
+3. After the last target, wait `scheduler.interval_sec`.
+4. Repeat until shutdown.
 
-This means target timers are independent, but actual site access is serialized for stability.
+This makes execution easier to understand and debug than an async worker model.
 
 ## Telegram Notification Model
 
@@ -175,35 +210,46 @@ Each item in the summary includes:
 
 If no new items are found, no notification is sent.
 
+The app supports:
+
+- direct chat delivery through `chat_id`
+- optional topic delivery through `message_thread_id`
+
+`message_thread_id` is included only when the configured topic value is non-empty.
+
 ## Failure Handling
 
-The application should be allowed to fail locally per check, but it should not crash the whole process under normal recoverable errors.
+The application should be allowed to fail locally per target check, but it should not crash the whole process under normal recoverable errors.
 
 Rules:
 
-- Every worker loop uses `try/except` around one full cycle.
+- Every target check runs inside `try/except`.
 - Errors are logged with target context.
-- Failure of one target must not stop other targets.
+- Failure of one target must not stop the rest of the current iteration.
 - State write failures are logged separately.
 - If a check finds new items but Telegram notification fails, state for that target is not updated, so the notification opportunity is not lost.
 - Unhandled exceptions at app boundaries should be minimized and logged.
 
 ## Logging
 
-MVP logging should be simple and explicit:
+MVP logging should go to a file and be explicit:
 
-- startup configuration summary without secrets;
-- per-target wait and check start;
+- application startup;
+- resolved project root;
+- resolved config/state/log file paths;
+- iteration start and finish;
+- per-target check start;
+- page navigation;
 - sort normalization actions;
+- anti-bot detection;
 - number of cards scanned;
 - number of new items found;
 - Telegram send success or failure;
-- page recreation events;
 - state read/write failures.
 
 ## File Layout
 
-Planned project structure:
+Project structure:
 
 ```text
 app/
@@ -218,6 +264,8 @@ app/
 config.yaml.example
 data/
   state.json
+logs/
+  avito-monitor.log
 README.md
 docs/
   superpowers/
@@ -229,11 +277,11 @@ docs/
 
 Responsibilities:
 
-- `main.py`: startup, shutdown, Playwright lifecycle.
+- `main.py`: startup, path resolution, file logging, Playwright lifecycle.
 - `config.py`: config loading and validation.
 - `models.py`: typed data structures.
 - `storage.py`: persistent JSON state read/write.
-- `scheduler.py`: async worker loops and jitter timing.
+- `scheduler.py`: sequential iteration loop and between-target delays.
 - `scanner.py`: target check orchestration.
 - `avito_page.py`: Avito-specific Playwright scenario.
 - `notifier.py`: Telegram Bot API HTTP client.
@@ -243,21 +291,22 @@ Responsibilities:
 For MVP, focus on high-value tests around deterministic logic:
 
 - config parsing and validation;
+- path resolution from project root;
 - state persistence;
 - top-prefix comparison logic;
 - first-run suppression behavior;
 - state update only after successful notification;
-- jitter range calculation;
-- message formatting for Telegram.
+- notification payload formatting including optional topic delivery.
 
-Browser automation can be covered by a smaller number of integration-oriented tests or manual verification first, since the selector layer is site-specific and likely to change.
+Browser automation can be covered by manual verification first, because the selector layer is site-specific and likely to change.
 
 ## Operational Behavior
 
 - Operators edit `config.yaml` to add or modify targets.
 - Changes take effect only after process restart.
 - `data/state.json` must be kept between restarts.
-- Missing Telegram environment variables should produce a clear startup error.
+- Missing Telegram environment variables should produce a clear startup error unless direct config values are used.
+- The application is expected to be launched from IDEs as well as terminals, so `launch directory` differences must not affect default file resolution.
 
 ## Gap Register Reference
 

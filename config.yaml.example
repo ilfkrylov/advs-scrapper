@@ -1,0 +1,21 @@
+browser:
+  headless: false
+
+scheduler:
+  interval_sec: 25000
+  global_jitter_sec: 30
+
+scanner:
+  max_items_to_scan: 10
+
+logging:
+  file: logs/monitor.log
+
+telegram:
+  bot_token_env: TELEGRAM_BOT_TOKEN
+  chat_id_env: TELEGRAM_CHAT_ID
+  topic_id_env: TELEGRAM_TOPIC_ID
+
+targets:
+  - name: <same adv name>
+    url: "https://www.avito.ru/..."

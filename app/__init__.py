@@ -1,0 +1,1 @@
+"""Avito monitor MVP package."""
