@@ -29,7 +29,10 @@ def load_config(path: Path) -> AppConfig:
     telegram = raw.get("telegram", {})
 
     return AppConfig(
-        browser=BrowserConfig(headless=bool(raw["browser"]["headless"])),
+        browser=BrowserConfig(
+            headless=bool(raw.get("browser", {}).get("headless", False)),
+            offscreen=bool(raw.get("browser", {}).get("offscreen", True)),
+        ),
         scheduler=SchedulerConfig(
             interval_sec=int(scheduler["interval_sec"]),
             global_jitter_sec=int(scheduler["global_jitter_sec"]),

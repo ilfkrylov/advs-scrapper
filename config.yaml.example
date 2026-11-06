@@ -1,5 +1,6 @@
 browser:
   headless: false
+  offscreen: true
 
 scheduler:
   interval_sec: 25000

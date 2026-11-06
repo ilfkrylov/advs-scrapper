@@ -42,6 +42,7 @@ class Listing:
 @dataclass(slots=True)
 class BrowserConfig:
     headless: bool
+    offscreen: bool = True
 
 
 @dataclass(slots=True)

@@ -81,15 +81,21 @@ def run(config_path: Path, state_path: Path, log_level: str) -> int:
         logger.info("Using config path: %s", config_path)
         logger.info("Using state path: %s", state_path)
         logger.info("Using log file: %s", log_file)
-        logger.info("Starting with %s targets, headless=%s", len(config.targets), config.browser.headless)
+        logger.info(
+            "Starting with %s targets, headless=%s, offscreen=%s",
+            len(config.targets),
+            config.browser.headless,
+            config.browser.offscreen,
+        )
+
+        browser_args = ["--disable-blink-features=AutomationControlled"]
+        if not config.browser.headless and config.browser.offscreen:
+            browser_args.append("--window-position=-2000,-2000")
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
                 headless=config.browser.headless,
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--window-position=-2000,-2000",
-                ],
+                args=browser_args,
             )
             try:
                 run_scheduler(
