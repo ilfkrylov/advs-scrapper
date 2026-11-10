@@ -28,6 +28,57 @@ import pystray
 PROJECT_ROOT = Path(__file__).resolve().parent
 SHORTCUT_NAME = "AvitoScrapperTray.lnk"
 CREATE_NEW_CONSOLE = 0x00000010
+MUTEX_NAME = r"Local\AvitoScrapperTrayLauncher"
+ERROR_ALREADY_EXISTS = 183
+ERROR_ACCESS_DENIED = 5
+
+
+class SingleInstanceMutex:
+    """Windows named mutex guard preventing multiple tray launcher instances."""
+
+    def __init__(self, name: str = MUTEX_NAME) -> None:
+        self.name = name
+        self._handle: Optional[int] = None
+        self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._kernel32.CreateMutexW.argtypes = [
+            wintypes.LPVOID,
+            wintypes.BOOL,
+            wintypes.LPCWSTR,
+        ]
+        self._kernel32.CreateMutexW.restype = wintypes.HANDLE
+        self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        self._kernel32.CloseHandle.restype = wintypes.BOOL
+
+    def acquire(self) -> bool:
+        if self._handle is not None:
+            return True
+
+        ctypes.set_last_error(0)
+        handle = self._kernel32.CreateMutexW(None, False, self.name)
+        last_error = ctypes.get_last_error()
+
+        if not handle:
+            if last_error == ERROR_ACCESS_DENIED:
+                return False
+            raise ctypes.WinError(last_error)
+
+        if last_error == ERROR_ALREADY_EXISTS:
+            self._kernel32.CloseHandle(handle)
+            return False
+
+        self._handle = handle
+        return True
+
+    def release(self) -> None:
+        if self._handle is not None:
+            self._kernel32.CloseHandle(self._handle)
+            self._handle = None
+
+    def __enter__(self) -> "SingleInstanceMutex":
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.release()
 
 
 def get_project_python() -> Path:
@@ -389,10 +440,16 @@ def main() -> int:
         print(f"Startup shortcut removed: {success}")
         return 0 if success else 1
 
-    manager = ScraperProcessManager(PROJECT_ROOT)
-    app = TrayApp(manager=manager, auto_create_shortcut=not args.no_autostart_install)
-    app.run()
-    return 0
+    with SingleInstanceMutex() as instance_guard:
+        if not instance_guard.acquire():
+            if sys.stderr is not None:
+                print("[Launcher] Another instance is already running.", file=sys.stderr)
+            return 0
+
+        manager = ScraperProcessManager(PROJECT_ROOT)
+        app = TrayApp(manager=manager, auto_create_shortcut=not args.no_autostart_install)
+        app.run()
+        return 0
 
 
 if __name__ == "__main__":
