@@ -25,6 +25,7 @@ def load_config(path: Path) -> AppConfig:
         raise ValueError("config must contain at least one target")
 
     scheduler = raw.get("scheduler", {})
+    scanner = raw.get("scanner", {})
     logging = raw.get("logging", {})
     telegram = raw.get("telegram", {})
 
@@ -37,7 +38,10 @@ def load_config(path: Path) -> AppConfig:
             interval_sec=int(scheduler["interval_sec"]),
             global_jitter_sec=int(scheduler["global_jitter_sec"]),
         ),
-        scanner=ScannerConfig(max_items_to_scan=int(raw["scanner"]["max_items_to_scan"])),
+        scanner=ScannerConfig(
+            max_items_to_scan=int(scanner["max_items_to_scan"]),
+            retry_on_error=bool(scanner.get("retry_on_error", False)),
+        ),
         logging=LoggingConfig(file=str(logging.get("file", "logs/avito-monitor.log"))),
         telegram=TelegramConfig(
             bot_token_env=str(telegram["bot_token_env"]),

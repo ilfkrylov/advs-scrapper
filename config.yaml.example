@@ -8,6 +8,7 @@ scheduler:
 
 scanner:
   max_items_to_scan: 10
+  retry_on_error: true
 
 logging:
   file: logs/monitor.log

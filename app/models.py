@@ -54,6 +54,7 @@ class SchedulerConfig:
 @dataclass(slots=True)
 class ScannerConfig:
     max_items_to_scan: int
+    retry_on_error: bool = False
 
 
 @dataclass(slots=True)

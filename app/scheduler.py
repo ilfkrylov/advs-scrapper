@@ -6,7 +6,7 @@ import time
 from collections import OrderedDict
 from logging import Logger
 
-from app.models import AppConfig, Listing, TargetConfig
+from app.models import AppConfig, Listing, ScannerConfig, TargetConfig, TargetState
 from app.notifier import TelegramNotifier
 from app.scanner import build_updated_state, check_target, utc_now_iso
 from app.storage import JsonStateStore
@@ -16,6 +16,13 @@ DEFAULT_USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) "
     "Chrome/135.0.0.0 Safari/537.36"
 )
+
+
+def build_browser_args(*, headless: bool, offscreen: bool) -> list[str]:
+    browser_args = ["--disable-blink-features=AutomationControlled"]
+    if not headless and offscreen:
+        browser_args.append("--window-position=-2000,-2000")
+    return browser_args
 
 
 def create_context_and_page(browser):
@@ -29,6 +36,38 @@ def create_context_and_page(browser):
     return context, page
 
 
+def _check_target_in_browser(
+    *,
+    browser,
+    target: TargetConfig,
+    scanner_config: ScannerConfig,
+    state_store: JsonStateStore,
+    state_map: dict[str, TargetState],
+    notifier: TelegramNotifier,
+    logger: Logger,
+) -> tuple[list[Listing], list[Listing]] | None:
+    context = None
+    page = None
+    try:
+        context, page = create_context_and_page(browser)
+        return check_target(
+            target=target,
+            scanner_config=scanner_config,
+            page=page,
+            state_store=state_store,
+            state_map=state_map,
+            notifier=notifier,
+            logger=logger,
+        )
+    finally:
+        if page is not None:
+            with contextlib.suppress(Exception):
+                page.close()
+        if context is not None:
+            with contextlib.suppress(Exception):
+                context.close()
+
+
 def run_scheduler(
     *,
     config: AppConfig,
@@ -36,6 +75,7 @@ def run_scheduler(
     browser,
     notifier: TelegramNotifier,
     logger: Logger,
+    playwright=None,
 ) -> None:
     state_map = state_store.load_typed()
 
@@ -43,14 +83,11 @@ def run_scheduler(
         logger.info("Starting full iteration for %s targets", len(config.targets))
         pending: list[tuple[TargetConfig, list[Listing], list[Listing]]] = []
         for index, target in enumerate(config.targets):
-            context = None
-            page = None
             try:
-                context, page = create_context_and_page(browser)
-                result = check_target(
+                result = _check_target_in_browser(
+                    browser=browser,
                     target=target,
                     scanner_config=config.scanner,
-                    page=page,
                     state_store=state_store,
                     state_map=state_map,
                     notifier=notifier,
@@ -60,16 +97,49 @@ def run_scheduler(
                     new_items, current_items = result
                     pending.append((target, new_items, current_items))
             except Exception as exc:
-                logger.exception("Target check failed: %s", target.name)
-                with contextlib.suppress(Exception):
-                    notifier.send_error(target_name=target.name, error=exc)
-            finally:
-                if page is not None:
+                should_retry = (
+                    config.scanner.retry_on_error
+                    and config.browser.offscreen
+                    and playwright is not None
+                )
+                if not should_retry:
+                    logger.exception("Target check failed: %s", target.name)
                     with contextlib.suppress(Exception):
-                        page.close()
-                if context is not None:
-                    with contextlib.suppress(Exception):
-                        context.close()
+                        notifier.send_error(target_name=target.name, error=exc)
+                else:
+                    logger.exception(
+                        "Target check failed: %s; retrying once with offscreen=False",
+                        target.name,
+                    )
+                    retry_browser = None
+                    try:
+                        retry_browser = playwright.chromium.launch(
+                            headless=config.browser.headless,
+                            args=build_browser_args(
+                                headless=config.browser.headless,
+                                offscreen=False,
+                            ),
+                        )
+                        result = _check_target_in_browser(
+                            browser=retry_browser,
+                            target=target,
+                            scanner_config=config.scanner,
+                            state_store=state_store,
+                            state_map=state_map,
+                            notifier=notifier,
+                            logger=logger,
+                        )
+                        if result is not None:
+                            new_items, current_items = result
+                            pending.append((target, new_items, current_items))
+                    except Exception as retry_exc:
+                        logger.exception("Target retry failed: %s", target.name)
+                        with contextlib.suppress(Exception):
+                            notifier.send_error(target_name=target.name, error=retry_exc)
+                    finally:
+                        if retry_browser is not None:
+                            with contextlib.suppress(Exception):
+                                retry_browser.close()
 
             if index < len(config.targets) - 1:
                 inter_target_delay = random.randint(1, max(1, config.scheduler.global_jitter_sec))

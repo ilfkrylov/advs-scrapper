@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 
 from app.config import load_config
 from app.notifier import TelegramNotifier
-from app.scheduler import run_scheduler
+from app.scheduler import build_browser_args, run_scheduler
 from app.storage import JsonStateStore
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -88,9 +88,10 @@ def run(config_path: Path, state_path: Path, log_level: str) -> int:
             config.browser.offscreen,
         )
 
-        browser_args = ["--disable-blink-features=AutomationControlled"]
-        if not config.browser.headless and config.browser.offscreen:
-            browser_args.append("--window-position=-2000,-2000")
+        browser_args = build_browser_args(
+            headless=config.browser.headless,
+            offscreen=config.browser.offscreen,
+        )
 
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(
@@ -104,6 +105,7 @@ def run(config_path: Path, state_path: Path, log_level: str) -> int:
                     browser=browser,
                     notifier=notifier,
                     logger=logger,
+                    playwright=playwright,
                 )
             finally:
                 browser.close()
