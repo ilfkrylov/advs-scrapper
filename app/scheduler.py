@@ -5,7 +5,9 @@ import random
 import time
 from collections import OrderedDict
 from logging import Logger
+from pathlib import Path
 
+from app.config import load_config
 from app.models import AppConfig, Listing, ScannerConfig, TargetConfig, TargetState
 from app.notifier import TelegramNotifier
 from app.scanner import build_updated_state, check_target, utc_now_iso
@@ -71,6 +73,7 @@ def _check_target_in_browser(
 def run_scheduler(
     *,
     config: AppConfig,
+    config_path: Path | None = None,
     state_store: JsonStateStore,
     browser,
     notifier: TelegramNotifier,
@@ -80,6 +83,16 @@ def run_scheduler(
     state_map = state_store.load_typed()
 
     while True:
+        if config_path is not None:
+            try:
+                config = load_config(config_path)
+                logger.info("Configuration reloaded from %s", config_path)
+            except Exception:
+                logger.exception(
+                    "Failed to reload configuration from %s; using the last valid configuration",
+                    config_path,
+                )
+
         logger.info("Starting full iteration for %s targets", len(config.targets))
         pending: list[tuple[TargetConfig, list[Listing], list[Listing]]] = []
         for index, target in enumerate(config.targets):

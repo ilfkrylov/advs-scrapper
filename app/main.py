@@ -101,6 +101,7 @@ def run(config_path: Path, state_path: Path, log_level: str) -> int:
             try:
                 run_scheduler(
                     config=config,
+                    config_path=config_path,
                     state_store=state_store,
                     browser=browser,
                     notifier=notifier,
