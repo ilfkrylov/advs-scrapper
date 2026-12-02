@@ -28,6 +28,7 @@ import pystray
 PROJECT_ROOT = Path(__file__).resolve().parent
 SHORTCUT_NAME = "AvitoScrapperTray.lnk"
 CREATE_NEW_CONSOLE = 0x00000010
+CREATE_NO_WINDOW = 0x08000000
 MUTEX_NAME = r"Local\AvitoScrapperTrayLauncher"
 ERROR_ALREADY_EXISTS = 183
 ERROR_ACCESS_DENIED = 5
@@ -114,6 +115,58 @@ def resolve_config_path() -> Optional[Path]:
         if candidate.exists():
             return candidate
     return None
+
+
+def launcher_log(message: str) -> None:
+    """Append launcher setup and process errors to a project-local log."""
+    try:
+        log_path = PROJECT_ROOT / "logs" / "launcher.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            from datetime import datetime
+
+            handle.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {message}\n")
+    except Exception:
+        pass
+
+
+def ensure_playwright_chromium(python_bin: Path) -> bool:
+    """Install the Playwright Chromium binary once when it is missing."""
+    probe = subprocess.run(
+        [
+            str(python_bin),
+            "-c",
+            "from playwright.sync_api import sync_playwright; "
+            "p=sync_playwright().start(); print(p.chromium.executable_path); p.stop()",
+        ],
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    executable = Path(probe.stdout.strip()) if probe.returncode == 0 else None
+    if executable is not None and executable.exists():
+        return True
+
+    launcher_log(
+        "Playwright Chromium is missing; starting automatic installation in the user profile"
+    )
+    install = subprocess.run(
+        [str(python_bin), "-m", "playwright", "install", "chromium"],
+        cwd=str(PROJECT_ROOT),
+        capture_output=True,
+        text=True,
+        creationflags=CREATE_NO_WINDOW,
+    )
+    if install.returncode != 0:
+        launcher_log(
+            "Playwright Chromium installation failed: "
+            f"{install.stderr.strip() or install.stdout.strip()}"
+        )
+        return False
+
+    launcher_log("Playwright Chromium installation completed")
+    return True
 
 
 def get_startup_folder() -> Path:
@@ -273,6 +326,12 @@ class ScraperProcessManager:
                 return True
 
             python_bin = get_project_python()
+            if not python_bin.exists():
+                launcher_log(f"Project Python was not found: {python_bin}")
+                return False
+            if not ensure_playwright_chromium(python_bin):
+                launcher_log("Scraper start cancelled because Playwright setup failed")
+                return False
             cmd_command = f'title Avito Scrapper Console && "{str(python_bin)}" -m app.main'
             cmd_line = f'cmd.exe /k "{cmd_command}"'
 
