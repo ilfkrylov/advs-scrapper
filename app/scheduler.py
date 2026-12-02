@@ -21,7 +21,10 @@ DEFAULT_USER_AGENT = (
 
 
 def build_browser_args(*, headless: bool, offscreen: bool) -> list[str]:
-    browser_args = ["--disable-blink-features=AutomationControlled"]
+    browser_args = [
+        "--disable-blink-features=AutomationControlled",
+        "--deny-permission-prompts",
+    ]
     if not headless and offscreen:
         browser_args.append("--window-position=-2000,-2000")
     return browser_args
