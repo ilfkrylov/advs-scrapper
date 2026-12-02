@@ -35,8 +35,8 @@ class TelegramNotifier:
             "\n".join(
                 [
                     "advs-scrapper: target check failed",
-                    f"Target: {target_name}",
-                    f"Error: {type(error).__name__}: {error}",
+                    f"Target: {escape(target_name)}",
+                    f"Error: {escape(type(error).__name__ + ': ' + str(error))}",
                 ]
             )
         )
